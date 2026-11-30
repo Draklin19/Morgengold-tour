@@ -947,6 +947,7 @@ h1{font-size:1.25rem;font-weight:750;letter-spacing:-.01em;line-height:1.15}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:0;background:none;border:0}
 .stat{background:var(--surface);border-radius:14px;padding:10px 12px;box-shadow:var(--shadow)}
 .stat b{font-family:var(--font-body);font-weight:750;font-size:1.25rem;letter-spacing:-.01em}
+.stat b .km-calc{font-size:.62em;font-weight:500;opacity:.6} /* v=194 */
 .stat span{font-size:.68rem;letter-spacing:.04em;margin-top:1px}
 @media (max-width:480px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 #map{border-radius:var(--radius);border:0;box-shadow:var(--shadow)}
@@ -1554,7 +1555,7 @@ if(IS_TEST) document.addEventListener("DOMContentLoaded",()=>{ if(window.KONTO) 
     <div class="stat"><b id="sStops">0</b><span>Stopps</span></div>
     <div class="stat"><b id="sDone">0</b><span>Erledigt</span></div>
     <div class="stat"><b id="sTime">–</b><span>Tourzeit mit Standzeit</span></div>
-    <div class="stat"><b id="sKm">–</b><span>Strecke ca.</span></div>
+    <div class="stat"><b id="sKm">–</b><span id="sKmL">Strecke laut Liste</span></div>
   </section>
 
   <div class="main">
@@ -2670,7 +2671,9 @@ function render(){ setTimeout(()=>declutter(),0);
   { // v=110: Tourzeit = Fahrzeit (aus der .bcr, sonst Routenserver) + Anfahrt ab Kommissionierstelle + Standzeit je Stopp
     const drive=tour.time?tour.time+(tour.road&&tour.road.depot?tour.road.firstSec:0):tour.road?tour.road.sec:null;
     $("sTime").textContent=drive!=null?hm(drive*fahrF()+tour.stops.length*planStand(tour.stops)/1000):"–"; } // v=148: Fahrzeit × gelernter Faktor (Start 0,7)
-  $("sKm").textContent=line.length>1?(km/1000).toFixed(1).replace(".",",")+" km":(tour.km?tour.km.replace(".",",")+" km":"–");
+  // v=194 (Morgengold-Wunsch 30.11.): Strecke nur noch wie auf der Ausfahrliste, keine selbst berechneten km für Fahrer. Nur der Chef sieht klein die berechnete Strecke.
+  { const lk=tour.km?String(tour.km).replace(".",",")+" km":"–"; $("sKm").textContent=lk;
+    if(IS_TEST&&line.length>1){ const sm=document.createElement("small"); sm.className="km-calc"; sm.textContent=" (App: "+(km/1000).toFixed(1).replace(".",",")+")"; $("sKm").append(sm); } }
   $("loadBox").hidden=true; // Backwaren werden nicht angezeigt
   const nc=$("nextCard");
   renderGoogle(); scrollCurrent(); if(driveView) updateApproach(); updateEta(true); updateChip(); saveTour();
@@ -4083,6 +4086,7 @@ function reportSummary(){ // Zusammenfassung für Datei und Mail
   const st=tour.stops, n=st.filter(s=>s.done).length, ts=st.filter(s=>s.at).map(s=>s.at), dp=st.filter(s=>s.dep).map(s=>s.dep), out=[["Erledigt",`${n} von ${st.length}`]];
   if(!km||km.key!==kmKey()) kmLoad();
   // v=93: km und Uhrzeiten immer aufführen, auch ohne Daten (dann mit Grund), damit der Bericht vollständig aussieht
+  if(!IS_TEST){ out.push(["Strecke laut Ausfahrliste",tour.km?String(tour.km).replace(".",",")+" km":"–"]); } else // v=194: Fahrer-Bericht ohne gezählte km
   out.push(["Gefahrene km (Kommissionierstelle bis letzter Kunde)",km?(km.m/1000).toFixed(1).replace(".",",")+" km"+(km.end?"":" (Tour noch nicht fertig)")+(km.est>0?` · davon ca. ${(km.est/1000).toFixed(1).replace(".",",")} km nachgerechnet`:""):!(depot&&depot.ll)?"– (Kommissionierstelle in ⚙ Einstellungen nicht eingetragen)":"– (keine GPS-Daten: Tour nicht mit „Tour starten“/GPS gefahren)"]);
   out.push(["Erster Stopp",ts.length?hhmm(Math.min(...ts)):"–"],["Letzter Stopp",ts.length?hhmm(Math.max(...(dp.length?dp:ts))):"–"]);
   if(ts.length&&dp.length) out.push(["Gesamtzeit (erster bis letzter Stopp)",hm((Math.max(...dp)-Math.min(...ts))/1000)]);

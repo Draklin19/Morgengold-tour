@@ -2151,7 +2151,8 @@ async function geocodeOne(s,ref){ // v=151: ref = Bezugspunkt (Kommissionierstel
     if(plz&&a.postcode&&a.postcode!==plz) return false;
     if(!want) return !plz||!!a.postcode;
     const ws=[want,ortN(String(ort||"").split(/\s*-\s*/).pop())].filter(x=>x&&x.length>2); // v=173: „Köln-Ehrenfeld“ passt auch zum Stadtteil Ehrenfeld (nicht zu irgendwo in Köln)
-    return [a.city,a.town,a.village,a.municipality,a.hamlet,a.suburb,a.city_district,a.borough,a.quarter,a.neighbourhood,a.isolated_dwelling].some(x=>x&&ws.includes(ortN(x)))||(h.display_name||"").split(",").some(x=>ws.includes(ortN(x.trim()))); };
+    const hit=x=>!!x&&(ws.includes(ortN(x))||String(x).split(/\s*-\s*/).some(q=>ws.includes(ortN(q)))); // v=196: „Emmingen“ passt auch zur Gemeinde „Emmingen-Liptingen“
+    return [a.city,a.town,a.village,a.municipality,a.hamlet,a.suburb,a.city_district,a.borough,a.quarter,a.neighbourhood,a.isolated_dwelling].some(hit)||(h.display_name||"").split(",").some(x=>hit(x.trim())); };
   // v=191: Findet die Suche mit genauem Ort nichts, zählt dieselbe Postleitzahl (ohne PLZ: bis 15 km von der Tour). Solche Stopps bekommen „⚠ bitte prüfen“.
   const fitsPlz=h=>{ const a=h.address||{}; if(plz) return a.postcode?a.postcode.split(/[;,]/).map(x=>x.trim()).includes(plz):!!ref&&dist([parseFloat(h.lat),parseFloat(h.lon)],ref)<15000; return !!ref&&dist([parseFloat(h.lat),parseFloat(h.lon)],ref)<15000; };
   const ask1=async (t,flt)=>{
@@ -2197,7 +2198,7 @@ async function addrBulk(list,ref){ const out=new Map(); if(!list.length||!ref) r
   list.forEach(s=>{ const a=splitAddr(s.addr); if(!a) return; const c=idx.get(stN(a.st)+"|"+noN(a.no)); if(!c||!c.length) return;
     const m=(s.town||"").match(/^(\d{5})\s+(.+)$/), plz=m?m[1]:"", ort=m?m[2]:(s.town||"");
     const ws=[plN(ort),plN(String(ort).split(/\s*-\s*/).pop())].filter(x=>x&&x.length>2);
-    const cityOk=h=>h.city.some(x=>{ const n=plN(x), l=plN(String(x).split(/\s*-\s*/).pop()); return ws.includes(n)||ws.includes(l); });
+    const cityOk=h=>h.city.some(x=>ws.includes(plN(x))||String(x).split(/\s*-\s*/).some(q=>ws.includes(plN(q)))); // v=196: Ortsteil einer Doppel-Gemeinde
     let ok=c.filter(h=>(plz&&h.pc)?h.pc===plz&&(!h.city.length||!ws.length||cityOk(h)):cityOk(h));
     if(!ok.length&&c.length===1&&!c[0].pc&&!c[0].city.length) ok=c; // Haus ohne Ortsangabe: nur nehmen, wenn es das einzige ist
     if(!ok.length) return; ok.sort((x,y)=>dist(x.ll,ref)-dist(y.ll,ref));
@@ -2213,10 +2214,11 @@ async function geocodeTour(){
   try{
     let pre=null; // v=192: schnelle Suche, sobald ein Bezugspunkt (Kommissionierstelle oder erster gefundener Stopp) da ist
     for(const s of todo){
-      if(!pre){ const ref=depotLL()||mid(); if(ref){ const rest=todo.filter(q=>!q.ll&&!gc[gk(q)]);
+      if(!pre){ const ref=depotLL()||mid(); if(ref){ const rest=todo.filter(q=>!q.ll&&(!gc[gk(q)]||gc[gk(q)][5]===1));
           if(rest.length>1){ $("geoState").textContent=`Lade Hausnummern der Tour-Straßen …`; } pre=rest.length>1?await addrBulk(rest,ref):new Map(); } }
       $("geoState").textContent=`Suche Adresse ${++done} von ${todo.length} …`;
-      let c=gc[gk(s)]; if(NAV_F&&c&&c[3]!==1&&/\d\s*([a-zA-Z]|[-/]\s*\d)\s*$/.test(s.addr||"")) c=null; // v=184: früher nur als Straße gefunden → mit Grundnummer neu suchen
+      let c=gc[gk(s)]; if(c&&c[5]===1) c=null; // v=196: „bitte prüfen“-Treffer neu suchen (Suche ist inzwischen besser)
+      if(NAV_F&&c&&c[3]!==1&&/\d\s*([a-zA-Z]|[-/]\s*\d)\s*$/.test(s.addr||"")) c=null; // v=184: früher nur als Straße gefunden → mit Grundnummer neu suchen
       const p=c||(pre&&pre.get(s))||await geocodeOne(s,depotLL()||mid());
       if(p){ put(s,p); if(!c&&!s.approx){ gc[gk(s)]=p; const ks=Object.keys(gc); if(ks.length>3000) delete gc[ks[0]]; jset(GC,gc); } } else miss.push(tour.stops.indexOf(s)+1);
       render(); if(done===1||done===todo.length) fit(); if(done%5===0) try{ saveTour(); }catch(e){}

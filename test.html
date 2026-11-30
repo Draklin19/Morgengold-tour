@@ -2156,6 +2156,35 @@ async function geocodeOne(s,ref){ // v=151: ref = Bezugspunkt (Kommissionierstel
   if(plz){ const p=await ask1({postalcode:plz},fitsPlz); if(p) return [p[0],p[1],1,0,0,1]; }
   return null;
 }
+// v=192: Schnelle Adresssuche. Statt jede Adresse einzeln (höchstens 1 Anfrage pro Sekunde) fragt die App EINMAL OpenStreetMap
+// nach allen Häusern mit Hausnummer in den Straßen der Tour (nur Straßennamen gehen raus, keine Hausnummern, keine Namen)
+// und ordnet die Kunden auf dem Handy zu: Straße + Hausnummer + Postleitzahl bzw. Ort. Was so nicht gefunden wird, sucht danach die alte Suche.
+const splitAddr=a=>{ const m=String(a||"").split(",")[0].trim().match(/^(.*?\D)\s*(\d+\s*[a-zA-Z]?(?:\s*[-/]\s*\d+\s*[a-zA-Z]?)?)\s*$/); return m?{st:m[1].trim().replace(/\s+/g," "),no:m[2]}:null; };
+const stN=x=>String(x||"").toLowerCase().replace(/ß/g,"ss").replace(/strasse/g,"str").replace(/str\./g,"str").replace(/[^a-z0-9äöü]/g,"");
+const noN=x=>String(x||"").toLowerCase().replace(/\s+/g,"");
+const plN=x=>String(x||"").toLowerCase().replace(/\s+(b\.|bei|a\.|am|an der|im|ob der)\s.*$/,"").replace(/[^a-zäöüß]/g,"");
+async function addrBulk(list,ref){ const out=new Map(); if(!list.length||!ref) return out;
+  const sts=new Set(); list.forEach(s=>{ const a=splitAddr(s.addr); if(!a) return; sts.add(a.st);
+    if(/str\.?$/i.test(a.st)) sts.add(a.st.replace(/str\.?$/i,"straße")); if(/straße$/i.test(a.st)) sts.add(a.st.replace(/straße$/i,"strasse")); });
+  if(!sts.size) return out;
+  const bb=[ref[0]-.45,ref[1]-.65,ref[0]+.45,ref[1]+.65].map(v=>v.toFixed(4)).join(","), esc=x=>x.replace(/\\/g,"\\\\").replace(/"/g,'\\"');
+  const q=`[out:json][timeout:25][bbox:${bb}];(${[...sts].map(n=>`nwr["addr:street"="${esc(n)}"]["addr:housenumber"];`).join("")});out center tags;`;
+  let els=null;
+  for(const u of OVERPASS){ try{
+      const r=await fetch(u,{method:"POST",body:"data="+encodeURIComponent(q),headers:{"Content-Type":"application/x-www-form-urlencoded"},...(typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(25000)}:{})});
+      if(!r.ok) continue; els=(await r.json()).elements||[]; break; }catch(e){} }
+  if(!els) return out;
+  const idx=new Map(); els.forEach(e=>{ const t=e.tags||{}, ll=e.lat!=null?[e.lat,e.lon]:e.center?[e.center.lat,e.center.lon]:null; if(!ll) return;
+    String(t["addr:housenumber"]||"").split(/[;,]/).forEach(h=>{ const k=stN(t["addr:street"])+"|"+noN(h); if(!idx.has(k)) idx.set(k,[]); idx.get(k).push({ll,pc:t["addr:postcode"]||"",city:[t["addr:city"],t["addr:suburb"],t["addr:hamlet"],t["addr:place"]].filter(Boolean)}); }); });
+  list.forEach(s=>{ const a=splitAddr(s.addr); if(!a) return; const c=idx.get(stN(a.st)+"|"+noN(a.no)); if(!c||!c.length) return;
+    const m=(s.town||"").match(/^(\d{5})\s+(.+)$/), plz=m?m[1]:"", ort=m?m[2]:(s.town||"");
+    const ws=[plN(ort),plN(String(ort).split(/\s*-\s*/).pop())].filter(x=>x&&x.length>2);
+    const cityOk=h=>h.city.some(x=>{ const n=plN(x), l=plN(String(x).split(/\s*-\s*/).pop()); return ws.includes(n)||ws.includes(l); });
+    let ok=c.filter(h=>(plz&&h.pc)?h.pc===plz&&(!h.city.length||!ws.length||cityOk(h)):cityOk(h));
+    if(!ok.length&&c.length===1&&!c[0].pc&&!c[0].city.length) ok=c; // Haus ohne Ortsangabe: nur nehmen, wenn es das einzige ist
+    if(!ok.length) return; ok.sort((x,y)=>dist(x.ll,ref)-dist(y.ll,ref));
+    out.set(s,[+ok[0].ll[0].toFixed(6),+ok[0].ll[1].toFixed(6),0,1]); });
+  return out; }
 async function geocodeTour(){
   if(geoRunning||!tour) return; geoRunning=true; $("geoBtn").disabled=true;
   const todo=tour.stops.filter(s=>!s.ll&&s.addr); let done=0; const miss=[], rough=[];
@@ -2164,10 +2193,13 @@ async function geocodeTour(){
   const mid=()=>{ const f=tour.stops.filter(s=>s.ll&&!s.approx); if(!f.length) return null; const m=k=>f.map(s=>s.ll[k]).sort((a,b)=>a-b)[Math.floor(f.length/2)]; return [m(0),m(1)]; };
   const put=(s,p)=>{ s.ll=p.slice(0,2); s.approx=p[2]===1; s.exact=p[3]===1; s.hnBase=p[4]===1; s.chk=p[5]===1; s.via=[]; s.geo=true; }; // v=169: Hausseite nur, wenn die Adresssuche genau das Haus trifft
   try{
+    let pre=null; // v=192: schnelle Suche, sobald ein Bezugspunkt (Kommissionierstelle oder erster gefundener Stopp) da ist
     for(const s of todo){
+      if(!pre){ const ref=depotLL()||mid(); if(ref){ const rest=todo.filter(q=>!q.ll&&!gc[gk(q)]);
+          if(rest.length>1){ $("geoState").textContent=`Lade Hausnummern der Tour-Straßen …`; } pre=rest.length>1?await addrBulk(rest,ref):new Map(); } }
       $("geoState").textContent=`Suche Adresse ${++done} von ${todo.length} …`;
       let c=gc[gk(s)]; if(NAV_F&&c&&c[3]!==1&&/\d\s*([a-zA-Z]|[-/]\s*\d)\s*$/.test(s.addr||"")) c=null; // v=184: früher nur als Straße gefunden → mit Grundnummer neu suchen
-      const p=c||await geocodeOne(s,depotLL()||mid());
+      const p=c||(pre&&pre.get(s))||await geocodeOne(s,depotLL()||mid());
       if(p){ put(s,p); if(!c&&!s.approx){ gc[gk(s)]=p; const ks=Object.keys(gc); if(ks.length>3000) delete gc[ks[0]]; jset(GC,gc); } } else miss.push(tour.stops.indexOf(s)+1);
       render(); if(done===1||done===todo.length) fit(); if(done%5===0) try{ saveTour(); }catch(e){}
     }
@@ -3005,6 +3037,16 @@ function offRoute(){
   if(!bad&&head!==null){ const a=apLine[b.k], c=apLine[b.k+1];
     if(dist(a,c)>3&&Math.abs(((head-bearingDeg(a,c))%360+540)%360-180)>120) bad=true; } // falsche Richtung: wenden
   offN=bad?offN+1:0; return offN>=2; }
+// v=192: Das Handy meldet die Position etwa 1 s zu spät, das Gleiten bis zur Meldung kostet noch einmal so viel.
+// Beim Fahren (ab ca. 11 km/h) rechnet die App mit dem Tempo voraus und setzt das Auto dorthin, wo es jetzt wirklich ist:
+// auf der grünen Linie entlang, ohne Linie geradeaus in Fahrtrichtung (höchstens 25 m). Beim Bremsen und Stehen echte Position.
+const GPS_LAT=1.0;
+function aheadOnAp(p,m){ if(!apLine||apLine.length<2||!apRouted) return null; const b=nearOnAp(p); if(!b||b.d>snapR()) return null;
+  let a=b.pt; for(let k=b.k+1;k<apLine.length;k++){ const q=apLine[k], d=dist(a,q); if(d>=m){ const f=m/d; return [a[0]+(q[0]-a[0])*f,a[1]+(q[1]-a[1])*f]; } m-=d; a=q; } return a; }
+function predictPos(p,dtMs){ if(simTimer||!document.body.classList.contains("drive")||gpsSpeed==null||gpsSpeed<3||gpsAcc>35) return p;
+  const m=Math.min(70,gpsSpeed*(GPS_LAT+dtMs/1000)); const r=aheadOnAp(p,m); if(r) return r;
+  if(head==null) return p; const k=Math.min(m,25), br=head*Math.PI/180, c=Math.cos(p[0]*Math.PI/180);
+  return [p[0]+k*Math.cos(br)/110540, p[1]+k*Math.sin(br)/(111320*c)]; }
 function trimApproach(p){ // schon Gefahrenes verschwindet direkt hinter dem Auto; liefert den Punkt auf der Straße
   if(!apPoly||!apLine||apLine.length<2||!p) return null; const b=nearOnAp(p), sr=snapR(); if(!b||b.d>Math.max(60,sr)) return null;
   apK=b.k; apPoly.setLatLngs([b.pt,...apLine.slice(b.k+1)]); return apRouted&&b.d<sr?b.pt:null; }
@@ -3114,8 +3156,9 @@ function checkTurns(){
   updateApproach(); if(!turns.length) return;
   for(const tn of turns){ const k=tn.ll[0].toFixed(5)+","+tn.ll[1].toFixed(5), d=dist(carPos,tn.ll);
     if(turnSaid.has(k+"!")) continue;
-    if(d<=40){ turnSaid.add(k+"!"); turnSaid.add(k); say(`Jetzt ${tn.t}.`,true); return; }
-    if(d<=220&&!turnSaid.has(k)){ if(d<60) continue; turnSaid.add(k); say(`In ${Math.max(50,Math.round(d/50)*50)} Metern ${tn.t}.`,true); return; }
+    const now=Math.max(40,(!simTimer&&gpsSpeed>0?gpsSpeed:0)*3.5); // v=192: je schneller, desto früher (50 km/h: ca. 50 m)
+    if(d<=now){ turnSaid.add(k+"!"); turnSaid.add(k); say(`Jetzt ${tn.t}.`,true); return; }
+    if(d<=Math.max(220,now+120)&&!turnSaid.has(k)){ if(d<now+20) continue; turnSaid.add(k); say(`In ${Math.max(50,Math.round(d/50)*50)} Metern ${tn.t}.`,true); return; }
     if(d<=220) return; // diese Abbiegung kommt als Nächstes
   }
 }
@@ -3344,7 +3387,7 @@ async function startGps(){
     if(IS_TEST&&document.body.classList.contains("drive")) recFix(pos);
     if(!car) car=L.marker(carPos,{icon:L.divIcon({className:"",html:''+meHtml(),iconSize:[34,42],iconAnchor:[17,42]}),zIndexOffset:2000});
     if(!disp) car.setLatLng(carPos); car.addTo(map); gpsSpeed=pos.coords.speed; setHead(carPos,pos.coords.heading,pos.coords.speed,gpsAcc);
-    { const t=performance.now(), dt=lastFixAt?t-lastFixAt:1000; lastFixAt=t; moveCar(carPos,Math.min(2000,Math.max(300,dt)),firstFix&&document.body.classList.contains("drive")); }
+    { const t=performance.now(), dt=lastFixAt?t-lastFixAt:1000; lastFixAt=t; const dd=Math.min(2000,Math.max(300,dt)); moveCar(predictPos(carPos,dd),dd,firstFix&&document.body.classList.contains("drive")); }
     const acc=Math.round(pos.coords.accuracy);
     $("gpsState").textContent=`GPS aktiv, Genauigkeit ca. ${acc} m`+(tour&&cur>=0&&tour.stops[cur].ll?` · noch ${Math.round(dist(carPos,tour.stops[cur].ll))} m bis Stopp ${nr(cur)}`:"");
     const driving=document.body.classList.contains("drive");

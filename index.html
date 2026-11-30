@@ -2876,7 +2876,7 @@ async function routeAlts1(base,pts){ { {
     const r=await fetch(base+pts.map(p=>p[1].toFixed(6)+","+p[0].toFixed(6)).join(";")+"?overview=full&geometries=geojson&steps=true&alternatives=3",typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(8000)}:{});
     const j=await r.json(); if(j.code!=="Ok"||!j.routes) throw new Error(j.code);
     return j.routes.map(rt=>{ const steps=[]; (rt.legs||[]).forEach((l,li)=>(l.steps||[]).forEach(st=>{ const t=turnText(st); if(t) steps.push({ll:[st.maneuver.location[1],st.maneuver.location[0]],t,s:t.replace(/ auf .*$/,""),leg:li}); }));
-      return {line:rt.geometry.coordinates.map(c=>[c[1],c[0]]),steps,legs:(rt.legs||[]).map(l=>l.distance)}; });
+      return {line:rt.geometry.coordinates.map(c=>[c[1],c[0]]),steps,legs:(rt.legs||[]).map(l=>l.distance),...routeCost(rt)}; });
   } } }
 async function sperrAround(from,to,hit,getRoute,line){ const len=r=>r.legs.reduce((a,b)=>a+b,0), clean=r=>r&&!sperrHit(r.line,from)&&!r.steps.some(t=>t.t==="wenden");
   const alts=(await routeAlts([from,to])).filter(r=>r&&!sperrHit(r.line,from)); if(alts.length) return alts.sort((a,b)=>len(a)-len(b))[0];
@@ -3147,6 +3147,16 @@ function advanceAfterDone(){ cur=nextOpen(); }
 // Abbiege-Ansagen: Route ab dem Standort mit Abbiegehinweisen (OSRM steps), Text auf Deutsch, jede Ansage nur einmal.
 let turns=[], turnSaid=new Set(), turnStop=-1, turnOn=true;
 try{ turnOn=localStorage.getItem("navi-abbiegen")!=="aus"; }catch(e){}
+// v=197 (Draklin): eigene Bewertung jeder Route, damit die App keine Umwege durch Seitenstraßen oder um den Block wählt.
+// Zeit = Strecke mit 50 km/h innerorts bzw. 100 km/h außerorts (Straßen, die der Kartendienst ab ca. 65 km/h rechnet)
+// plus Zeit fürs Abbiegen: leicht 3 s, normal 8 s, scharf 12 s, Kreisverkehr 6 s, Wenden 25 s.
+function routeCost(rt){ let t=0, d=0;
+  (rt.legs||[]).forEach(l=>(l.steps||[]).forEach(st=>{ const sd=st.distance||0, v=st.duration>0?sd/st.duration*3.6:50; d+=sd; t+=sd/((v>=65?100:50)/3.6);
+    const m=st.maneuver||{}, ty=m.type, mo=m.modifier||"";
+    if(ty==="depart"||ty==="arrive"||ty==="new name"||ty==="exit roundabout"||ty==="exit rotary") return;
+    if(ty==="roundabout"||ty==="rotary"||ty==="roundabout turn") t+=6;
+    else if(mo==="uturn") t+=25; else if(/sharp/.test(mo)) t+=12; else if(/slight/.test(mo)) t+=3; else if(mo==="left"||mo==="right") t+=8; }));
+  if(!d) d=rt.distance||0; return {cost:t, dist:d}; }
 async function routeSteps(base,pts,brg){
   const bq=brg!=null?"&bearings="+Math.round(brg)+",60"+";".repeat(pts.length-1):"";
   // v=115: schnellste Variante statt kürzester (Draklin: lieber Hauptstraße als Abkürzung durch Seitenstraßen)
@@ -3156,7 +3166,7 @@ async function routeSteps(base,pts,brg){
   const j=await r.json(); if(j.code!=="Ok"||!j.routes||!j.routes.length) throw new Error(j.code||"keine Route");
   const rt=j.routes[0], line=rt.geometry.coordinates.map(c=>[c[1],c[0]]), steps=[];
   (rt.legs||[]).forEach((l,li)=>(l.steps||[]).forEach(st=>{ const t=turnText(st); if(t) steps.push({ll:[st.maneuver.location[1],st.maneuver.location[0]],t,s:t.replace(/ auf .*$/,""),leg:li}); }));
-  return {line,steps,legs:(rt.legs||[]).map(l=>l.distance)};
+  return {line,steps,legs:(rt.legs||[]).map(l=>l.distance),...routeCost(rt)};
 }
 function turnText(st){
   const m=st.maneuver||{}, ty=m.type, mo=m.modifier||"", name=st.name?` auf ${st.name}`:"";
@@ -3787,7 +3797,14 @@ async function updateApproach(){
         if(r) return r; errs.forEach(e=>{ n++; if(e instanceof TypeError||e.name==="AbortError"||e.name==="TimeoutError") f++; }); continue; }
       for(const base of ROUTERS){ try{ return await routeSteps(base,pts,b); }catch(e){ n++; if(e instanceof TypeError||e.name==="AbortError"||e.name==="TimeoutError") f++; } } }
     if(n&&f===n) noNet=true; return null; }; // ohne Richtung nochmal, falls keine Straße in Fahrtrichtung passt
+  const direct=!bv.length&&!ap, altP=NAV_F&&direct&&!noNet?routeAlts([from,toR]).catch(()=>[]):null; // v=197: Alternativen gleichzeitig holen
   let rr=await getRoute(bv.length?[from,...bv,toR]:ap?[from,ap,toR]:[from,toR]);
+  if(altP&&rr){ // v=197: alle Vorschläge selbst bewerten (Tempo 50/100, Abbiegen, Wenden); fast gleich schnell → der kürzeste
+    const alts=await Promise.race([altP,new Promise(ok=>setTimeout(()=>ok([]),2500))]);
+    const back=r=>{ if(hb==null||!r.line||r.line.length<2) return 0; let k=1; while(k<r.line.length-1&&dist(r.line[0],r.line[k])<15) k++;
+      return Math.abs(((hb-bearingDeg(r.line[0],r.line[k]))%360+540)%360-180)>120?30:0; }; // fährt man gerade in die andere Richtung, kostet Wenden extra
+    const cand=[rr,...(alts||[])].filter(r=>r&&r.cost!=null&&r.line&&r.line.length>1).map(r=>({r,c:r.cost+back(r)}));
+    if(cand.length>1){ const best=Math.min(...cand.map(x=>x.c)); const ok=cand.filter(x=>x.c<=best*1.05+10).sort((a,b)=>a.r.dist-b.r.dist); rr=ok[0].r; } }
   if(bv.length&&!rr) rr=await getRoute([from,toR]);
   if(bv.length&&rr){ // v=118: führen die .bcr-Zwischenpunkte in einen Abstecher mit Wenden oder einen Umweg, lieber den direkten (schnellsten) Weg nehmen
     const len=r=>r.legs.reduce((a,b)=>a+b,0), uturn=rr.steps.some(t=>t.t==="wenden");

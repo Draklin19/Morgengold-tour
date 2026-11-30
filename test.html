@@ -1363,6 +1363,7 @@ body[data-pg="rech"]:not(.drive){--bg:color-mix(in srgb,#e6aa1c 14%,var(--bg0))}
 // v=83: zwei Varianten unter einem Link. Fahrercode → index.html (stabile Fahrer-Version); Admin-Code → test.html (Test-Version, nur für den Chef).
 // Beide Dateien sind gleich; die Variante ergibt sich aus dem Dateinamen. Freigabe = test.html nach index.html kopieren.
 const IS_TEST=/test\.html$/i.test(location.pathname);
+const NAV_F=true; // v=191 (Draklin 30.11.): alles zur Navigation auch in der Fahrer-Version; Rechnung, Schichtplan, Zugänge, km-Anzeige bleiben nur Test
 if(!IS_TEST) document.documentElement.classList.add("fahrer"); // v=90: Fahrer-Version ohne Vergleichs-Werkzeug
 (function(){ const DRV="402b32d5ab3a2f8953579210cdb2e40892cb6cc9c04528388a02709d273b2c69", ADM="d949b46466968f12b7b7746323f02e1de5460491e13989f39d9f9b5c661515f2", K="navi-zugang", g=document.getElementById("gate");
   const toTest=()=>location.replace("test.html"+location.search+location.hash), toMain=()=>location.replace("./"+location.search+location.hash);
@@ -2111,8 +2112,8 @@ function mergeTours(){
        stops:P.stops.map(q=>({no:q.no,name:"",addr:q.addr,town:q.town,notes:q.notes,tags:q.tags||[],articles:q.articles,ll:null,via:[],done:false}))};
     if(bcrTour) t.stops.forEach(s=>{ const b=bcrTour.stops[(+s.no||0)-1]; if(b&&b.ll) s.bll=b.ll.slice(); }); // nur für den Vergleich (Test)
   }
-  if(t&&tourRev&&IS_TEST) t.stops.reverse();
-  if(t){ t.load=P?P.load:[]; t.km=P?P.km:""; t.rev=tourRev&&IS_TEST;
+  if(t&&tourRev&&NAV_F) t.stops.reverse();
+  if(t){ t.load=P?P.load:[]; t.km=P?P.km:""; t.rev=tourRev&&NAV_F;
     if(old&&old.length===t.stops.length&&tour) t.depotDone=!!tour.depotDone;
     if(old&&old.length===t.stops.length) t.stops.forEach((s,i)=>{ s.done=old[i].done; s.at=old[i].at||0; s.dep=old[i].dep||0; });
     applyCorr(t); try{ pickDepot(t); }catch(e){} }
@@ -2133,22 +2134,26 @@ async function geocodeOne(s,ref){ // v=151: ref = Bezugspunkt (Kommissionierstel
     if(!want) return !plz||!!a.postcode;
     const ws=[want,ortN(String(ort||"").split(/\s*-\s*/).pop())].filter(x=>x&&x.length>2); // v=173: „Köln-Ehrenfeld“ passt auch zum Stadtteil Ehrenfeld (nicht zu irgendwo in Köln)
     return [a.city,a.town,a.village,a.municipality,a.hamlet,a.suburb,a.city_district,a.borough,a.quarter,a.neighbourhood,a.isolated_dwelling].some(x=>x&&ws.includes(ortN(x)))||(h.display_name||"").split(",").some(x=>ws.includes(ortN(x.trim()))); };
-  const ask1=async t=>{
+  // v=191: Findet die Suche mit genauem Ort nichts, zählt dieselbe Postleitzahl (ohne PLZ: bis 15 km von der Tour). Solche Stopps bekommen „⚠ bitte prüfen“.
+  const fitsPlz=h=>{ const a=h.address||{}; if(plz) return a.postcode?a.postcode.split(/[;,]/).map(x=>x.trim()).includes(plz):!!ref&&dist([parseFloat(h.lat),parseFloat(h.lon)],ref)<15000; return !!ref&&dist([parseFloat(h.lat),parseFloat(h.lon)],ref)<15000; };
+  const ask1=async (t,flt)=>{
     const u=new URL("https://nominatim.openstreetmap.org/search");
     const near=!plz&&ref?{viewbox:[ref[1]-.55,ref[0]+.37,ref[1]+.55,ref[0]-.37].map(v=>v.toFixed(4)).join(","),bounded:"1"}:{};
     Object.entries({...t,...near,format:"jsonv2",limit:"5",addressdetails:"1",countrycodes:"de","accept-language":"de"}).forEach(([k,v])=>{ if(v) u.searchParams.set(k,v); });
     const w=lastAsk+1100-Date.now(); if(w>0) await new Promise(ok=>setTimeout(ok,w)); lastAsk=Date.now(); // höchstens 1 Anfrage pro Sekunde, auch neben dem Hauspunkt-Abgleich
     const r=await fetch(u.toString()); if(!r.ok) throw new Error("Adresssuche nicht erreichbar ("+r.status+")");
-    let hs=(await r.json()).filter(fits).map(h=>[parseFloat(h.lat),parseFloat(h.lon),0,(h.place_rank>=30||/^(house|building)$/.test(h.addresstype||"")||h.type==="house"||h.category==="building")?1:0]); // v=168: [3]=1 genau ein Haus
-    if(ref&&!plz){ hs=hs.filter(p=>dist(p,ref)<45000).sort((a,b)=>dist(a,ref)-dist(b,ref)); }
+    let hs=(await r.json()).filter(flt||fits).map(h=>[parseFloat(h.lat),parseFloat(h.lon),0,(h.place_rank>=30||/^(house|building)$/.test(h.addresstype||"")||h.type==="house"||h.category==="building")?1:0]); // v=168: [3]=1 genau ein Haus
+    if(ref&&(!plz||flt)){ hs=hs.filter(p=>dist(p,ref)<45000).sort((a,b)=>dist(a,ref)-dist(b,ref)); }
     return hs[0]||null; };
   let first=null;
-  if(s.addr) for(const t of [{street:s.addr,postalcode:plz,city:ort},{q:`${s.addr}, ${plz} ${ort}`},{street:s.addr,postalcode:plz}]){ const p=await ask1(t); if(p&&(p[3]===1||!IS_TEST)) return p; if(p&&!first) first=p; if(p) break; }
+  if(s.addr) for(const t of [{street:s.addr,postalcode:plz,city:ort},{q:`${s.addr}, ${plz} ${ort}`},{street:s.addr,postalcode:plz}]){ const p=await ask1(t); if(p&&(p[3]===1||!NAV_F)) return p; if(p&&!first) first=p; if(p) break; }
   // v=184 (Test): Nummer wie 9/4, 12a oder 3-5 nicht genau gefunden → Grundnummer (9, 12, 3) suchen; das Haus liegt fast immer direkt daneben.
-  const bm=IS_TEST&&s.addr?String(s.addr).match(/^(.*?\D)\s*(\d+)\s*(?:[a-zA-Z]|\s*[-/]\s*\d+\s*[a-zA-Z]?)\s*$/):null;
+  const bm=NAV_F&&s.addr?String(s.addr).match(/^(.*?\D)\s*(\d+)\s*(?:[a-zA-Z]|\s*[-/]\s*\d+\s*[a-zA-Z]?)\s*$/):null;
   if(bm){ const base=bm[1].trim()+" "+bm[2]; for(const t of [{street:base,postalcode:plz,city:ort},{q:`${base}, ${plz} ${ort}`}]){ const p=await ask1(t); if(p&&p[3]===1) return [p[0],p[1],0,1,1]; } } // [4]=1: nur Grundnummer
   if(first) return first;
   if(plz||ort){ const p=await ask1({postalcode:plz,city:ort})||(plz&&ort?await ask1({q:`${plz} ${ort}`}):null); if(p) return [p[0],p[1],1]; }
+  if(plz&&s.addr) for(const t of [{street:s.addr,postalcode:plz},{q:`${s.addr}, ${plz}`}]){ const p=await ask1(t,fitsPlz); if(p) return [p[0],p[1],0,p[3],0,1]; } // [5]=1: bitte prüfen
+  if(plz){ const p=await ask1({postalcode:plz},fitsPlz); if(p) return [p[0],p[1],1,0,0,1]; }
   return null;
 }
 async function geocodeTour(){
@@ -2157,11 +2162,11 @@ async function geocodeTour(){
   // v=151: Bezugspunkt = Kommissionierstelle, sonst Mitte der schon gefundenen Stopps. Gefundene Punkte merkt sich das Handy (navi-geocache).
   const GC="navi-geocache3", gc=jget(GC), gk=s=>(s.addr+"|"+s.town).toLowerCase().replace(/ß/g,"ss").replace(/strasse|str\./g,"str").replace(/\s+/g,"");
   const mid=()=>{ const f=tour.stops.filter(s=>s.ll&&!s.approx); if(!f.length) return null; const m=k=>f.map(s=>s.ll[k]).sort((a,b)=>a-b)[Math.floor(f.length/2)]; return [m(0),m(1)]; };
-  const put=(s,p)=>{ s.ll=p.slice(0,2); s.approx=p[2]===1; s.exact=p[3]===1; s.hnBase=p[4]===1; s.via=[]; s.geo=true; }; // v=169: Hausseite nur, wenn die Adresssuche genau das Haus trifft
+  const put=(s,p)=>{ s.ll=p.slice(0,2); s.approx=p[2]===1; s.exact=p[3]===1; s.hnBase=p[4]===1; s.chk=p[5]===1; s.via=[]; s.geo=true; }; // v=169: Hausseite nur, wenn die Adresssuche genau das Haus trifft
   try{
     for(const s of todo){
       $("geoState").textContent=`Suche Adresse ${++done} von ${todo.length} …`;
-      let c=gc[gk(s)]; if(IS_TEST&&c&&c[3]!==1&&/\d\s*([a-zA-Z]|[-/]\s*\d)\s*$/.test(s.addr||"")) c=null; // v=184: früher nur als Straße gefunden → mit Grundnummer neu suchen
+      let c=gc[gk(s)]; if(NAV_F&&c&&c[3]!==1&&/\d\s*([a-zA-Z]|[-/]\s*\d)\s*$/.test(s.addr||"")) c=null; // v=184: früher nur als Straße gefunden → mit Grundnummer neu suchen
       const p=c||await geocodeOne(s,depotLL()||mid());
       if(p){ put(s,p); if(!c&&!s.approx){ gc[gk(s)]=p; const ks=Object.keys(gc); if(ks.length>3000) delete gc[ks[0]]; jset(GC,gc); } } else miss.push(tour.stops.indexOf(s)+1);
       render(); if(done===1||done===todo.length) fit(); if(done%5===0) try{ saveTour(); }catch(e){}
@@ -2170,8 +2175,8 @@ async function geocodeTour(){
     const m=mid(); if(m) for(const s of todo){ if(!s.ll||dist(s.ll,m)<=35000) continue;
       $("geoState").textContent=`Prüfe Stopp ${tour.stops.indexOf(s)+1} nochmal …`; const p=await geocodeOne(s,m);
       if(p&&dist(p,m)<=35000){ put(s,p); if(!s.approx){ gc[gk(s)]=p; jset(GC,gc); } } else { s.approx=true; } render(); }
-    todo.forEach(s=>{ if(s.ll&&s.approx) rough.push(tour.stops.indexOf(s)+1); });
-    $("geoState").textContent=(miss.length?`Fertig. Nicht gefunden: Stopp ${miss.join(", ")}. Diese Stopps fehlen auf der Karte, Google Maps findet sie trotzdem über die Adresse.`:rough.length?"Fertig.":"Fertig, alle Adressen gefunden. Die Punkte können einige Meter neben dem Haus liegen.")+(rough.length?` ⚠ Nur ungefähr (Ortsmitte): Stopp ${rough.join(", ")}. Bitte Adresse prüfen und Hauspunkt per langem Drücken setzen.`:"");
+    todo.forEach(s=>{ if(s.ll&&(s.approx||s.chk)) rough.push(tour.stops.indexOf(s)+1); });
+    $("geoState").textContent=(miss.length?`Fertig. Nicht gefunden: Stopp ${miss.join(", ")}. Diese Stopps fehlen auf der Karte, Google Maps findet sie trotzdem über die Adresse.`:rough.length?"Fertig.":"Fertig, alle Adressen gefunden. Die Punkte können einige Meter neben dem Haus liegen.")+(rough.length?` ⚠ Bitte prüfen: Stopp ${rough.join(", ")} (Ort nicht genau gefunden). Falls falsch: Hauspunkt per langem Drücken setzen.`:"");
   }catch(x){ $("geoState").textContent=(x.message||"Adresssuche fehlgeschlagen")+". Bitte Internetverbindung prüfen und nochmal versuchen."; }
   geoRunning=false; $("geoBtn").disabled=false; try{ saveTour(); }catch(e){} routeTour(); // v=172: gefundene Punkte gleich speichern $("geoBox").hidden=!tour.stops.some(s=>!s.ll);
 }
@@ -2276,7 +2281,7 @@ async function strFetch(list){ // eine Abfrage für viele Stopps; liefert false,
       if(!r.ok) continue; const j=await r.json(); return j.elements||[]; }catch(e){} }
   return false; }
 let strBusy=null;
-async function strPrep(t){ if(!IS_TEST||!t) return; if(strBusy) return strBusy; // fertige Punkte aus dem Speicher, fehlende in Gruppen zu 20 holen
+async function strPrep(t){ if(!NAV_F||!t) return; if(strBusy) return strBusy; // fertige Punkte aus dem Speicher, fehlende in Gruppen zu 20 holen
   strBusy=(async()=>{ const c=jget(STR_C), todo=[];
     t.stops.forEach(s=>{ if(!s.ll||!s.addr){ s.rll=null; return; } const k=strKey(s); if(k in c){ s.rll=c[k]||null; s.rllOk=true; } else { s.rll=null; s.rllOk=false; todo.push(s); } }); // rllOk = Abfrage hat geantwortet
     for(let i=0;i<todo.length;i+=10){ const part=todo.slice(i,i+10), ways=await strFetch(part); if(ways===false) continue; // v=184: kleinere Gruppen, bei Fehler die nächsten trotzdem versuchen
@@ -2348,7 +2353,7 @@ async function estOne(s){ s.estTry=(s.estTry||0)+1;
       const r=await fetch(u,{method:"POST",body:"data="+encodeURIComponent(q),headers:{"Content-Type":"application/x-www-form-urlencoded"},...(typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(25000)}:{})});
       if(!r.ok) continue; const j=await r.json(); const p=estPick(s,j.elements||[]); const c2=jget(EST_C); c2[k]=p; const ks=Object.keys(c2); if(ks.length>2000) delete c2[ks[0]]; try{ localStorage.setItem(EST_C,JSON.stringify(c2)); }catch(e){} return p; }catch(e){} }
   return null; } // kein Server: später nochmal
-async function estAhead(){ if(!IS_TEST||estBusy||!tour||cur<0) return; estBusy=true;
+async function estAhead(){ if(!NAV_F||estBusy||!tour||cur<0) return; estBusy=true;
   try{ const ahead=[]; for(let i=cur;i<tour.stops.length&&ahead.length<3;i++){ const s=tour.stops[i]; if(!s.done) ahead.push(i); }
     for(const i of ahead){ const s=tour.stops[i]; if(!s||!s.ll||!s.addr||s.fixed||s.est||(s.exact&&!s.hnBase)||(s.estTry||0)>=3) continue;
       const p=await estOne(s); if(!p||!tour||tour.stops[i]!==s) continue;
@@ -2359,7 +2364,7 @@ async function estAhead(){ if(!IS_TEST||estBusy||!tour||cur<0) return; estBusy=t
 setInterval(()=>{ if(document.body.classList.contains("drive")||simTimer) estAhead(); },5000);
 async function strOne(s){ if(!s||!s.ll||!s.addr) return; s.rllTry=(s.rllTry||0)+1; const ways=await strFetch([s]); if(ways===false) return; // kein Server: beim nächsten Neuberechnen nochmal
   const p=strPick(s,ways); s.rll=p||null; s.rllOk=true; const c2=jget(STR_C); c2[strKey(s)]=p; try{ localStorage.setItem(STR_C,JSON.stringify(c2)); }catch(e){} }
-const rDest=s=>IS_TEST&&s&&s.rll&&s.ll&&dist(s.rll,s.ll)<=STR_R?s.rll:s&&s.ll; // Zielpunkt für den Kartendienst
+const rDest=s=>NAV_F&&s&&s.rll&&s.ll&&dist(s.rll,s.ll)<=STR_R?s.rll:s&&s.ll; // Zielpunkt für den Kartendienst
 async function routeTour(){
   if(!tour) return; const seq=++routeSeq, t=tour;
   await strPrep(t); if(seq!==routeSeq||tour!==t) return; // v=178
@@ -2433,24 +2438,30 @@ function loadMaplibre(){ if(mlReady) return mlReady;
   mlReady.catch(()=>{ mlReady=null; }); return mlReady; }
 const ofmWanted=()=>{ try{ return localStorage.getItem("navi-ofm")!=="aus"; }catch(e){ return true; } };
 let tileKey="esri";
+// v=191: Beim Start sofort die Esri-Karte zeigen (sie kommt schnell), die OpenFreeMap-Karte wird darüber geladen
+// und die Esri-Karte erst entfernt, wenn die neue Karte wirklich da ist. Vorher blieb die Karte bis zu 27 s leer.
+let ofmUnder=null;
+function ofmUnderOff(){ if(ofmUnder){ try{ map.removeLayer(ofmUnder); }catch(e){} ofmUnder=null; } }
 function useOfm(){
   tileKey="ofm";
+  if(!tileLayer){ const t=TILE_SOURCES.esri; ofmUnder=tileLayer=new CachedTiles(t.url,t.opt).addTo(map); }
   loadMaplibre().then(()=>{ if(tileKey!=="ofm") return;
-    if(tileLayer) map.removeLayer(tileLayer);
+    if(tileLayer&&tileLayer!==ofmUnder) map.removeLayer(tileLayer);
     let ok=false, bad=0;
     const side=Math.max(screen.width||0,screen.height||0,innerWidth,innerHeight)*2.4*1.1; // v=155: bei 3D-Sicht ist die Karte sehr groß; Bildschärfe begrenzen, sonst zu viel Speicher fürs Handy
     tileLayer=L.maplibreGL({style:OFM_STYLE,padding:.05,pixelRatio:Math.max(1,Math.min(devicePixelRatio||1,4096/side)),attribution:'<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> '+OSM_ATTR}).addTo(map);
     document.getElementById("mapErr").hidden=true;
     const gl=tileLayer.getMaplibreMap&&tileLayer.getMaplibreMap();
-    const fail=()=>{ if(tileKey==="ofm"&&!ok){ tileKey="esri"; useTiles("esri"); } };
+    const fail=()=>{ if(tileKey==="ofm"&&!ok){ tileKey="esri"; ofmUnderOff(); useTiles("esri"); } };
+    const good=()=>{ ok=true; setTimeout(()=>{ if(tileKey==="ofm") ofmUnderOff(); },400); };
     if(gl){ const hideHn=()=>{ try{ (gl.getStyle().layers||[]).forEach(l=>{ if(l["source-layer"]==="housenumber"&&gl.getLayoutProperty(l.id,"visibility")!=="none") gl.setLayoutProperty(l.id,"visibility","none"); }); }catch(e){} };
       gl.on("styledata",hideHn); hideHn(); // v=162: Hausnummern der Karte aus; nur die eigenen in der Straße des Kunden
-      gl.on("data",e=>{ if(e.dataType==="source"&&e.tile) ok=true; }); gl.once("idle",()=>{ ok=true; }); gl.on("error",()=>{ bad++; if(bad>=4) fail(); }); }
+      gl.on("data",e=>{ if(e.dataType==="source"&&e.tile) ok=true; }); gl.once("idle",good); gl.on("error",()=>{ bad++; if(bad>=4) fail(); }); }
     setTimeout(fail,12000);
-  }).catch(()=>{ if(tileKey==="ofm"){ tileKey="esri"; useTiles("esri"); } });
+  }).catch(()=>{ if(tileKey==="ofm"){ tileKey="esri"; if(ofmUnder&&tileLayer===ofmUnder){ ofmUnder=null; return; } ofmUnderOff(); useTiles("esri"); } });
 }
 function useTiles(key){
-  if(key==="ofm") return useOfm(); tileKey=key;
+  if(key==="ofm") return useOfm(); tileKey=key; ofmUnderOff();
   if(tileLayer) map.removeLayer(tileLayer);
   const t=TILE_SOURCES[key]; let ok=0,bad=0;
   tileLayer=(key==="esri"?new CachedTiles(t.url,t.opt):L.tileLayer(t.url,t.opt)).addTo(map);
@@ -2595,8 +2606,8 @@ function render(){ setTimeout(()=>declutter(),0);
     else{fillAddr(li.querySelector(".name"),s.addr); li.querySelector("br").remove(); li.querySelector(".addr").remove();}
     if(s.tags&&s.tags.length){ const g=document.createElement("span"); g.className="tags"; fillTags(g,s.tags); li.querySelector(".t").append(g); }
     if(s.notes&&s.notes.length){ const n=document.createElement("span"); n.className="snote"; n.textContent=s.notes.join(" "); li.querySelector(".t").append(n); }
-    if(warn||s.fixed||s.approx){ const n=document.createElement("span"); n.className=warn||s.approx?"pwarn":"pfix";
-      n.textContent=s.approx&&!s.fixed?"⚠ Nur ungefähr (Ortsmitte): Straße nicht gefunden, Adresse prüfen und Hauspunkt per langem Drücken setzen":warn?`⚠ Hauspunkt prüfen: OpenStreetMap zeigt das Haus ca. ${Math.round(dist(s.ll,s.osm))} m entfernt`:"📍 Eigener Hauspunkt"; li.querySelector(".t").append(n); }
+    if(warn||s.fixed||s.approx||s.chk){ const n=document.createElement("span"); n.className=warn||s.approx||s.chk&&!s.fixed?"pwarn":"pfix";
+      n.textContent=s.chk&&!s.fixed?`⚠ Bitte prüfen: Ort aus der Ausfahrliste nicht genau gefunden, Punkt über die Postleitzahl${s.approx?" (nur Ortsmitte)":""}. Falls falsch: Hauspunkt per langem Drücken setzen`:s.approx&&!s.fixed?"⚠ Nur ungefähr (Ortsmitte): Straße nicht gefunden, Adresse prüfen und Hauspunkt per langem Drücken setzen":warn?`⚠ Hauspunkt prüfen: OpenStreetMap zeigt das Haus ca. ${Math.round(dist(s.ll,s.osm))} m entfernt`:"📍 Eigener Hauspunkt"; li.querySelector(".t").append(n); }
     const cb=li.querySelector("input"); cb.checked=s.done;
     cb.addEventListener("click",e=>e.stopPropagation());
     cb.addEventListener("change",()=>{ if(cb.checked&&i===cur) handTick(i); s.done=cb.checked;if(s.done&&i===cur) cur=nextOpen(); render();});
@@ -2633,7 +2644,7 @@ function render(){ setTimeout(()=>declutter(),0);
 // Liegt der Punkt fast auf der Straße (unter 4 m) oder weit weg (über 60 m), lieber nichts anzeigen als raten.
 // v=164 (Test): Kennt die Karte (OpenStreetMap) die Hausnummer des Kunden in seiner Straße, zählt für links/rechts diese Lage
 // statt des Punkts aus der Routendatei (der liegt manchmal auf der falschen Straßenseite). Eigene Hauspunkte haben Vorrang.
-function sideLL(s){ if(!IS_TEST||!s||!s.ll||s.fixed||!s.addr) return s&&s.ll;
+function sideLL(s){ if(!NAV_F||!s||!s.ll||s.fixed||!s.addr) return s&&s.ll;
   const mm=String(s.addr).match(/^(.*?)\s*(\d+\s*[a-zA-Z]?(?:\s*[-/]\s*\d+\s*[a-zA-Z]?)?)\s*$/); if(!mm) return s.ll;
   const kn=hnKey(mm[2]), ks=hnKey(mm[1]); let b=null, bd=120;
   hnList.forEach(h=>{ if(h.num===kn&&(!h.street||h.street===ks)){ const d=dist(h.at,s.ll); if(d<bd){ bd=d; b=h.at; } } });
@@ -2717,7 +2728,7 @@ map.on("zoomend",footShow);
 const footList=[];
 function drawFoot(w){
   const g=w.geometry.map(q=>[q.lat,q.lon]); if(g.length<2) return;
-  const tgt=IS_TEST?L.layerGroup():footLayer; if(IS_TEST) footList.push({grp:tgt,pts:g,on:false});
+  const tgt=NAV_F?L.layerGroup():footLayer; if(NAV_F) footList.push({grp:tgt,pts:g,on:false});
   L.polyline(g,{color:"#fff",weight:6,opacity:.75,interactive:false,className:"foot-halo"}).addTo(tgt);
   L.polyline(g,{color:"#3d5a80",weight:3,dashArray:"3 7",lineCap:"round",interactive:false,className:"foot-line"}).addTo(tgt);
   let len=0; const seg=[]; for(let k=1;k<g.length;k++){ const d=dist(g[k-1],g[k]); seg.push(d); len+=d; }
@@ -2750,7 +2761,7 @@ function posBox(p){ const c=[]; // v=182: gleiches Menü für flache und 3D-Kart
   let ni=-1,nd=400; if(tour) tour.stops.forEach((s,i)=>{ if(s.ll){ const d=dist(p,s.ll); if(d<nd){nd=d;ni=i;} } });
   if(ni>=0&&!c.includes(ni)) c.push(ni);
   const box=document.createElement("div"); box.className="posbox";
-  if(IS_TEST) sperrMenu(box,p); // v=161 (Test): Straße sperren
+  if(NAV_F) sperrMenu(box,p); // v=161 (Test): Straße sperren
   if(!c.length&&!box.children.length) return null;
   if(c.length){ const b=document.createElement("b"); b.textContent="Hauspunkt hier setzen für:"; box.append(b); }
   c.forEach(i=>{ const s=tour.stops[i], x=document.createElement("button"); x.type="button"; x.className="btn";
@@ -2765,10 +2776,10 @@ function gl3Menu(p,box){ if(!gl3||!box) return; try{ if(gl3pop) gl3pop.remove();
 // Führt die grüne Anfahrt durch eine Sperrung, fragt die App andere Wege an (Alternativen, dann Umwege über Punkte rund um die Sperrung)
 // und nimmt den kürzesten ohne Sperrung. Klappt das nicht, kommt „Gesperrte Straße auf der Strecke, bitte selbst umfahren“.
 const SPK="navi-sperren"; let sperren=[]; try{ const v=JSON.parse(localStorage.getItem(SPK)||"[]"); if(Array.isArray(v)) sperren=v; }catch(e){}
-const sperrLayer=L.layerGroup(); if(IS_TEST) sperrLayer.addTo(map);
+const sperrLayer=L.layerGroup(); if(NAV_F) sperrLayer.addTo(map);
 let sperrWarned=-1;
 function sperrSave(){ try{ localStorage.setItem(SPK,JSON.stringify(sperren)); }catch(e){} }
-function sperrDraw(){ sperrLayer.clearLayers(); if(!IS_TEST) return;
+function sperrDraw(){ sperrLayer.clearLayers(); if(!NAV_F) return;
   sperren.forEach((q,i)=>{ const m=L.marker(q.ll,{icon:L.divIcon({className:"",html:'<div class="sperr">⛔</div>',iconSize:[28,28],iconAnchor:[14,14]}),keyboard:false,zIndexOffset:500}).addTo(sperrLayer);
     m.on("click",()=>{ L.popup({closeButton:true}).setLatLng(q.ll).setContent(sperrBox(i)).openOn(map); }); }); try{ gl3sig=""; }catch(e){} }
 function sperrBox(i){ const q=sperren[i], box=document.createElement("div"); box.className="posbox"; const b=document.createElement("b"); b.textContent="Gesperrt"+(q.name?": "+q.name:""); box.append(b);
@@ -2803,9 +2814,9 @@ function sperrReroute(n){ sperrWarned=-1; if(!tour||!(document.body.classList.co
 sperrDraw();
 function segD(p,a,b){ const kx=Math.cos(p[0]*Math.PI/180)*111320, ky=111320, ax=(a[1]-p[1])*kx, ay=(a[0]-p[0])*ky, dx=(b[1]-a[1])*kx, dy=(b[0]-a[0])*ky, l=dx*dx+dy*dy;
   const t=l?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/l)):0; return Math.hypot(ax+t*dx,ay+t*dy); }
-function sperrHit(line,from){ if(!IS_TEST||!sperren.length||!line||line.length<2) return null;
+function sperrHit(line,from){ if(!NAV_F||!sperren.length||!line||line.length<2) return null;
   return sperren.find(q=>dist(from,q.ll)>25&&line.some((pt,i)=>i>0&&segD(q.ll,line[i-1],pt)<12))||null; }
-async function routeAlts(pts){ if(IS_TEST) return await new Promise(res=>{ let left=ROUTERS.length; ROUTERS.forEach(b=>routeAlts1(b,pts).catch(()=>[]).then(a=>{ if(a&&a.length) res(a); else if(--left===0) res([]); })); }); // v=189: beide Server gleichzeitig, erste Antwort zählt
+async function routeAlts(pts){ if(NAV_F) return await new Promise(res=>{ let left=ROUTERS.length; ROUTERS.forEach(b=>routeAlts1(b,pts).catch(()=>[]).then(a=>{ if(a&&a.length) res(a); else if(--left===0) res([]); })); }); // v=189: beide Server gleichzeitig, erste Antwort zählt
   for(const base of ROUTERS){ try{ return await routeAlts1(base,pts); }catch(e){} } return []; }
 async function routeAlts1(base,pts){ { {
     const r=await fetch(base+pts.map(p=>p[1].toFixed(6)+","+p[0].toFixed(6)).join(";")+"?overview=full&geometries=geojson&steps=true&alternatives=3",typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(8000)}:{});
@@ -2823,9 +2834,9 @@ async function sperrAround(from,to,hit,getRoute,line){ const len=r=>r.legs.reduc
   const off=(r,ang)=>[hit.ll[0]+r*Math.cos(ang)/111320,hit.ll[1]+r*Math.sin(ang)/(111320*Math.cos(hit.ll[0]*Math.PI/180))];
   const t0=Date.now();
   for(const rad of [300,800,2000,4500,8000]){
-    if(IS_TEST&&Date.now()-t0>10000) break; // v=189: spätestens nach 10 s aufhören
+    if(NAV_F&&Date.now()-t0>10000) break; // v=189: spätestens nach 10 s aufhören
     const vs=[90,-90,45,-45,135,-135].map(d=>off(rad,rb+d*Math.PI/180));
-    const rs=[]; const step=IS_TEST?6:2; // v=189: alle 6 Umweg-Punkte einer Entfernung gleichzeitig
+    const rs=[]; const step=NAV_F?6:2; // v=189: alle 6 Umweg-Punkte einer Entfernung gleichzeitig
     for(let i=0;i<vs.length;i+=step){ const got=await Promise.all(vs.slice(i,i+step).map(v=>getRoute([from,v,to]).catch(()=>null))); got.forEach(r=>{ if(clean(r)) rs.push(r); }); }
     if(rs.length){ const b=rs.sort((a,c)=>len(a)-len(c))[0]; b.steps.forEach(t=>t.leg=0); return b; } }
   return null; }
@@ -3035,7 +3046,7 @@ function custHn(s){ const mm=s?String(s.addr).split(",")[0].match(/(\d+\s*[a-zA-
   custOn=!!custMk; }
 function updateHouseNo(){
   const s=tour&&cur>=0?tour.stops[cur]:null, drv=document.body.classList.contains("drive")||!!simTimer;
-  if(IS_TEST) custHn(drv&&s&&s.ll&&s.addr&&!s.done?s:null); // v=178
+  if(NAV_F) custHn(drv&&s&&s.ll&&s.addr&&!s.done?s:null); // v=178
   if(!drv||!s||!s.ll||!s.addr){ if(stPill){ stPill.remove(); stPill=null; } stShown=-1; return; }
   { try{ const mk=markers.find(m=>m.options.si===cur), pe=mk&&mk.getElement(); const d=pe&&pe.firstElementChild; if(d&&!d.classList.contains("nonum")) d.classList.add("nonum"); if(d) d.classList.toggle("hidepin",hnHit||custOn); }catch(e){} return; } // v=157: statt Marke am Haus ein Schild oben (stSign)
   if(stShown!==cur){
@@ -3076,7 +3087,7 @@ async function routeSteps(base,pts,brg){
   const bq=brg!=null?"&bearings="+Math.round(brg)+",60"+";".repeat(pts.length-1):"";
   // v=115: schnellste Variante statt kürzester (Draklin: lieber Hauptstraße als Abkürzung durch Seitenstraßen)
   const r=await fetch(base+pts.map(p=>p[1].toFixed(6)+","+p[0].toFixed(6)).join(";")+"?overview=full&geometries=geojson&steps=true"+straightQ(pts)+bq,
-    typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(IS_TEST?6000:8000)}:{}); // v=129: im Funkloch nicht ewig warten (v=189 Test: 6 s)
+    typeof AbortSignal!=="undefined"&&AbortSignal.timeout?{signal:AbortSignal.timeout(NAV_F?6000:8000)}:{}); // v=129: im Funkloch nicht ewig warten (v=189 Test: 6 s)
   if(!r.ok) throw new Error("HTTP "+r.status);
   const j=await r.json(); if(j.code!=="Ok"||!j.routes||!j.routes.length) throw new Error(j.code||"keine Route");
   const rt=j.routes[0], line=rt.geometry.coordinates.map(c=>[c[1],c[0]]), steps=[];
@@ -3190,7 +3201,7 @@ function noteBan(dd){ const b=$("noteBan"); if(!b) return; const s=tour&&cur>=0?
 $("noteBan").addEventListener("click",()=>{ noteHid=cur; $("noteBan").hidden=true; });
 // v=184 (Test): Hinweis, wenn die Hausnummer des aktuellen Kunden nicht genau gefunden wurde (nur Straße oder nur Grundnummer)
 let geoHid=-1;
-function geoBan(){ const b=$("geoBan"); if(!b) return; const s=IS_TEST&&tour&&cur>=0?tour.stops[cur]:null;
+function geoBan(){ const b=$("geoBan"); if(!b) return; const s=NAV_F&&tour&&cur>=0?tour.stops[cur]:null;
   const bad=!!s&&!!s.ll&&!s.fixed&&(!s.exact||s.hnBase||s.approx||s.est)&&document.body.classList.contains("drive")&&geoHid!==cur;
   if(!bad){ b.hidden=true; return; }
   const no=(String(s.addr||"").split(",")[0].match(/(\d+\s*[a-zA-Z]?(?:\s*[-/]\s*\d+\s*[a-zA-Z]?)?)\s*$/)||["",""])[1].replace(/\s+/g,"");
@@ -3227,7 +3238,7 @@ function checkArrival(){
     const still=dist(carPos,arr.p)<LINK_JIT&&(simTimer||gpsSpeed==null||gpsSpeed<0||gpsSpeed<1.5);
     if(!still||!linked||tickP){ arr.p=carPos.slice(); arr.t0=Date.now(); if(yelFor===cur&&(!linked||dist(carPos,arr.yp||carPos)>40)) yelOff(); return; } // v=190: weggefahren ohne Abhaken: wieder grün zum alten Kunden
     clearTimeout(arr.tm); arr.tm=setTimeout(checkArrival,1000); // im Stand meldet das Handy selten, daher selbst nachsehen
-    if(IS_TEST&&yelFor!==cur&&Date.now()-arr.t0>=2500){ arr.yp=carPos.slice(); yelOn(cur); } // v=190: angekommen → Weg zum nächsten gelb
+    if(NAV_F&&yelFor!==cur&&Date.now()-arr.t0>=2500){ arr.yp=carPos.slice(); yelOn(cur); } // v=190: angekommen → Weg zum nächsten gelb
     if(Date.now()-arr.t0<STAND_MS) return;
     const g=[cur]; for(let i=cur+1;i<tour.stops.length;i++){ const q=tour.stops[i]; if(q.done) continue; const qp=pkOf(q); if((q.ll&&dist(q.ll,carPos)<=STAND_R)||(qp&&dist(qp,carPos)<=PARK_R)) g.push(i); else break; }
     clearTimeout(arr.tm); arr.i=-1; tickP=carPos.slice(); const at=arr.at;
@@ -3683,13 +3694,13 @@ async function updateApproach(){
   if(Date.now()-apAt<8000&&apStop===T) return;
   apBusy=true; apAt=Date.now(); const from=carPos.slice(), to=tour.stops[T].ll, stopNo=T; let line=null;
   // v=189 (Test, Draklin): nicht mehr auf den Straßenpunkt warten. Route sofort zum Hauspunkt, Straßenpunkt im Hintergrund holen, dann neu.
-  if(IS_TEST&&!strBg){ const q=tour.stops[T]; const need=q.rll===undefined?"prep":(!q.rll&&!q.rllOk&&(q.rllTry||0)<3?"one":"");
+  if(NAV_F&&!strBg){ const q=tour.stops[T]; const need=q.rll===undefined?"prep":(!q.rll&&!q.rllOk&&(q.rllTry||0)<3?"one":"");
     if(need){ strBg=true; (need==="prep"?strPrep(tour):strOne(q)).catch(()=>{}).then(()=>{ strBg=false; if(tour&&tour.stops[apTarget()]===q&&q.rll) sperrReroute(); }); } }
-  const yc=IS_TEST&&yelCache[stopNo]&&Date.now()-yelCache[stopNo].at<600000?yelCache[stopNo].line:null; // v=190: gelbe Vorschau wird grün
-  if(IS_TEST&&yelFor>=0&&yelFor!==stopNo&&tour.stops[yelFor]&&tour.stops[yelFor].done) yelOff();
-  if(IS_TEST&&yc&&apStop!==stopNo&&apShown!==stopNo){ approachLayer.clearLayers(); const rc=getComputedStyle(document.documentElement).getPropertyValue("--route").trim();
+  const yc=NAV_F&&yelCache[stopNo]&&Date.now()-yelCache[stopNo].at<600000?yelCache[stopNo].line:null; // v=190: gelbe Vorschau wird grün
+  if(NAV_F&&yelFor>=0&&yelFor!==stopNo&&tour.stops[yelFor]&&tour.stops[yelFor].done) yelOff();
+  if(NAV_F&&yc&&apStop!==stopNo&&apShown!==stopNo){ approachLayer.clearLayers(); const rc=getComputedStyle(document.documentElement).getPropertyValue("--route").trim();
     L.polyline(yc,{color:rc,weight:apWeight(),opacity:.75,lineCap:"round",lineJoin:"round",pane:"apPane"}).addTo(approachLayer); apShown=stopNo; }
-  if(IS_TEST&&apStop!==stopNo&&apShown!==stopNo){ // v=189: neues Ziel: sofort eine Linie zeigen, bis die Route da ist
+  if(NAV_F&&apStop!==stopNo&&apShown!==stopNo){ // v=189: neues Ziel: sofort eine Linie zeigen, bis die Route da ist
     const ph=tourPart(from,to)||[from,to]; approachLayer.clearLayers(); const rc=getComputedStyle(document.documentElement).getPropertyValue("--route").trim();
     L.polyline(ph,{color:rc,weight:4,opacity:.55,dashArray:"6 8",pane:"apPane"}).addTo(approachLayer); }
   const toR=rDest(tour.stops[T])||to; // v=178: Route endet auf der Straße des Kunden
@@ -3706,7 +3717,7 @@ async function updateApproach(){
   let noNet=false; // v=129: kein Server erreichbar (kein Internet): weitere Versuche in diesem Durchgang sparen
   const getRoute=async pts=>{ if(noNet) return null; let n=0, f=0;
     for(const b of hb!==null?[hb,null]:[null]){
-      if(IS_TEST){ // v=189: beide Server gleichzeitig fragen, die erste gute Antwort zählt
+      if(NAV_F){ // v=189: beide Server gleichzeitig fragen, die erste gute Antwort zählt
         const errs=[]; const r=await new Promise(res=>{ let left=ROUTERS.length; ROUTERS.forEach(base=>routeSteps(base,pts,b).then(res,e=>{ errs.push(e); if(--left===0) res(null); })); });
         if(r) return r; errs.forEach(e=>{ n++; if(e instanceof TypeError||e.name==="AbortError"||e.name==="TimeoutError") f++; }); continue; }
       for(const base of ROUTERS){ try{ return await routeSteps(base,pts,b); }catch(e){ n++; if(e instanceof TypeError||e.name==="AbortError"||e.name==="TimeoutError") f++; } } }
@@ -3747,8 +3758,8 @@ const STAND_MS=15000, STAND_R=25, LINK_ARM=200, LINK_HOUSE=60, LINK_ROAD=40, LIN
 // v=188 (Test, Draklin): Parkplatz pro Kunde. Wird ein Stopp von Hand abgehakt, während das Auto steht (z. B. Reihenhaus nur zu Fuß, Straße ohne Hausnummer),
 // merkt sich die App still diese Stelle. Ab dann hakt sie dort nach 15 s Stehen automatisch ab. Der Hauspunkt bleibt am Haus. Nur auf dem Handy.
 const PARK_KEY="navi-parkpunkt", PARK_R=25, PARK_MAX=400; let parkMap=null;
-function pkOf(s){ if(!IS_TEST||!s) return null; if(!parkMap) parkMap=jget(PARK_KEY); const k=addrKey(s); return k&&parkMap[k]||null; }
-function parkLearn(s){ if(!IS_TEST||!s||!s.ll||!carPos||simTimer) return; if(gpsAcc>LINK_ACC) return; if(gpsSpeed!=null&&gpsSpeed>=1.5) return;
+function pkOf(s){ if(!NAV_F||!s) return null; if(!parkMap) parkMap=jget(PARK_KEY); const k=addrKey(s); return k&&parkMap[k]||null; }
+function parkLearn(s){ if(!NAV_F||!s||!s.ll||!carPos||simTimer) return; if(gpsAcc>LINK_ACC) return; if(gpsSpeed!=null&&gpsSpeed>=1.5) return;
   const k=addrKey(s); if(!k) return; const d=dist(carPos,s.ll); if(!parkMap) parkMap=jget(PARK_KEY);
   if(d<=PARK_R){ if(parkMap[k]){ delete parkMap[k]; try{ localStorage.setItem(PARK_KEY,JSON.stringify(parkMap)); }catch(e){} } return; } // direkt am Haus: kein Parkplatz nötig
   if(d>PARK_MAX) return; parkMap[k]=[+carPos[0].toFixed(6),+carPos[1].toFixed(6)]; const ks=Object.keys(parkMap); if(ks.length>3000) delete parkMap[ks[0]];
@@ -3759,7 +3770,7 @@ function recTick(i,how){ try{ if(!rec||!tour) return; const s=tour.stops[i]; if(
 // Nach dem Abhaken wird daraus die grüne Linie. Fährt man ohne Abhaken weiter, kommt die grüne Linie zum alten Kunden zurück.
 const yelLayer=L.layerGroup().addTo(map); let yelFor=-1, yelNext=-1, yelCache={}, yelSeq=0;
 async function yelRoute(a,b){ const P=[a,b]; return await new Promise(res=>{ let left=ROUTERS.length; ROUTERS.forEach(base=>routeSteps(base,P,null).then(r=>res(r),()=>{ if(--left===0) res(null); })); }); }
-async function yelOn(i){ if(!IS_TEST||!tour) return; const n=tour.stops.findIndex((q,k)=>k>i&&!q.done); if(n<0||!tour.stops[n].ll) return;
+async function yelOn(i){ if(!NAV_F||!tour) return; const n=tour.stops.findIndex((q,k)=>k>i&&!q.done); if(n<0||!tour.stops[n].ll) return;
   yelFor=i; yelNext=n; const seq=++yelSeq; if(map.hasLayer(approachLayer)) map.removeLayer(approachLayer);
   const from=(carPos||tour.stops[i].ll).slice(), to=rDest(tour.stops[n])||tour.stops[n].ll;
   const draw=(line,dashed)=>{ if(seq!==yelSeq||yelFor!==i) return; yelLayer.clearLayers(); L.polyline(line,{color:"#f5c518",weight:apWeight(),opacity:dashed?.6:.8,lineCap:"round",lineJoin:"round",pane:"apPane",...(dashed?{dashArray:"6 8",weight:4}:{})}).addTo(yelLayer); };
@@ -3784,7 +3795,7 @@ function startTour(){ try{ homeDone=false; }catch(e){}
 const DriveCtl=L.Control.extend({options:{position:"topright"},onAdd(){
   const d=L.DomUtil.create("div"); L.DomEvent.disableClickPropagation(d);
   const a=L.DomUtil.create("button","map-start",d); a.type="button"; a.textContent="▶ Tour starten"; a.id="tourStart"; a.onclick=startTour;
-  if(IS_TEST){ const r=L.DomUtil.create("button","map-start map-rev",d); r.type="button"; r.textContent="⇅ Rückwärts"; r.id="revBtn"; r.onclick=()=>revToggle(); } // v=177 (Test)
+  if(NAV_F){ const r=L.DomUtil.create("button","map-start map-rev",d); r.type="button"; r.textContent="⇅ Rückwärts"; r.id="revBtn"; r.onclick=()=>revToggle(); } // v=177 (Test)
   const b=L.DomUtil.create("button","map-exit",d); b.type="button"; b.textContent="✕ Beenden"; b.id="tourExit"; b.onclick=leaveDrive;
   return d; }});
 new DriveCtl().addTo(map);

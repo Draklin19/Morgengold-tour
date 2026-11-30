@@ -4,6 +4,7 @@
 // auf dem Handy auf. Einmal geladene Gegenden kommen dann ohne Internet vom Handy: weniger Datenvolumen, weniger Akku, auch im Funkloch.
 // Es werden nur Kartendaten gespeichert, keine Kunden- oder Standortdaten. Höchstens ca. 12000 Teile, die ältesten fliegen raus.
 // Das frühere Android-Teilen-Ziel ist entfernt; alte geteilte Dateien werden gelöscht.
+// v=191: Kartenstil mit 4 s Wartezeit, danach die gemerkte Fassung.
 const MAP_CACHE = "navi-vkarte", MAP_MAX = 12000;
 let puts = 0;
 self.addEventListener("install", () => self.skipWaiting());
@@ -35,7 +36,10 @@ self.addEventListener("fetch", e => {
       const hit = await c.match(req); if (hit) return hit;
       const res = await fetch(req); e.waitUntil(store(c, req, res.clone()).catch(() => {})); return res;
     }
-    try { const res = await fetch(req); e.waitUntil(store(c, req, res.clone()).catch(() => {})); return res; }
-    catch (x) { const hit = await c.match(req); if (hit) return hit; throw x; }
+    // v=191: Bei langsamem Netz höchstens 4 s auf den neuen Kartenstil warten, dann die gemerkte Fassung nehmen.
+    const net = fetch(req).then(res => { e.waitUntil(store(c, req, res.clone()).catch(() => {})); return res; });
+    const hit = await c.match(req);
+    if (!hit) return net;
+    return Promise.race([net.catch(() => hit), new Promise(ok => setTimeout(() => ok(hit), 4000))]);
   })());
 });

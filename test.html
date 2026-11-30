@@ -4414,13 +4414,15 @@ function kmEnd(){ if(km&&!km.end&&tour&&!tour.stops.some(s=>!s.done)){ km.end=tr
     const k=(km.m/1000).toFixed(1); if(!IS_TEST) return; /* v=148: Fahrer-Version ohne km-Anzeige und km-Ansage beim Feierabend */ toast(`Kilometerzähler gestoppt: ${k.replace(".",",")} km (Kommissionierstelle bis letzter Kunde)`); say(`Letzter Kunde erledigt. Gefahren: ${k.replace(".",",")} Kilometer.`); } }
 // v=127: sichtbar, ab wann gezählt wird: vor der Kommissionierstelle „km ab 🧑‍🍳“, danach „🧑‍🍳 X km“
 const kmText=()=>!IS_TEST||!(depot&&depot.ll)?"":km?`🧑‍🍳 ${(km.m/1000).toFixed(1).replace(".",",")} km${km.end?" ✓":""}`:"km zählen ab 🧑‍🍳";
+let etaPos=false;
 function updateEta(force){
   const el=$("eta"); if(!el) return;
   if(!tour||cur<0||!document.body.classList.contains("drive")){ el.hidden=true; return; }
-  if(!force&&Date.now()-etaAt<5000) return; etaAt=Date.now();
+  if(!force&&Date.now()-etaAt<5000&&!(carPos&&!etaPos)) return; etaAt=Date.now(); etaPos=!!carPos; // v=194: erste GPS-Meldung sofort zeigen
   const line=tour.line||[], open=tour.stops.filter(s=>!s.done), s0=tour.stops[cur]; let m=0;
-  if(apPoly&&apStop===cur){ const q=apPoly.getLatLngs(); for(let k=1;k<q.length;k++) m+=map.distance(q[k-1],q[k]); }
+  if(apPoly&&apStop===cur&&apRouted){ const q=apPoly.getLatLngs(); for(let k=1;k<q.length;k++) m+=map.distance(q[k-1],q[k]); } // v=194: Platzhalterlinie zählt nicht
   else if(carPos&&s0.ll) m=dist(carPos,s0.ll)*1.3;
+  const mNext=m; // v=194: angezeigt werden nur noch die km bis zum nächsten Kunden (keine Gesamt-km, Wunsch Morgengold); die Restzeit rechnet weiter mit der ganzen Tour
   const lis=open.map(s=>s.li).filter(v=>v>=0), last=lis.length?Math.max(...lis):-1;
   if(s0.li>=0&&last>s0.li) for(let k=s0.li+1;k<=last;k++) m+=dist(line[k-1],line[k]);
   let km=0; for(let k=1;k<line.length;k++) km+=dist(line[k-1],line[k]);
@@ -4428,7 +4430,7 @@ function updateEta(force){
   const today=avgStand(tour.stops), h=Object.assign({n:0,sum:0},jget(STAND_KEY)), hist=h.n>=3?h.sum/h.n:null;
   const per=(today!=null&&tour.stops.filter(s=>standOf(s)!=null).length>=3?today:hist)??45000; // neue Fahrer: Start mit 45 Sekunden
   const sec=m/mps*fahrF()+open.length*per/1000; // v=148: Fahrzeit × gelernter Faktor // v=98: m = Restkilometer bis zum letzten offenen Kunden, grün in der Leiste (zählt beim Fahren runter)
-  el.hidden=false; el.innerHTML=`<span>Noch ${hm(sec)} · <b class="eta-km">${(m/1000).toFixed(1).replace(".",",")} km</b> · fertig ${hhmm(Date.now()+sec*1000)}</span><small>Ø ${mmss(per)} Min.${kmText()?" · "+kmText():""}</small>`; barUi(); }
+  el.hidden=false; el.innerHTML=`<span>Noch ${hm(sec)} · fertig ${hhmm(Date.now()+sec*1000)}</span><small>Ø ${mmss(per)} Min.${carPos?` · <b class="eta-km">${(mNext/1000).toFixed(1).replace(".",",")} km</b> bis Stopp ${nr(cur)}`:""}${kmText()?" · "+kmText():""}</small>`; barUi(); }
 $("gmChip").addEventListener("click",()=>$("nextGmaps").click());
 $("backChip").addEventListener("click",()=>$("prev").click()); // wie „Zurück zum letzten Kunden“: jeder Druck einen Kunden zurück
  // gleicher Link wie „Mit Google Maps hinfahren“

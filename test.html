@@ -2230,7 +2230,7 @@ async function geocodeTour(){
     todo.forEach(s=>{ if(s.ll&&(s.approx||s.chk)) rough.push(tour.stops.indexOf(s)+1); });
     $("geoState").textContent=(miss.length?`Fertig. Nicht gefunden: Stopp ${miss.join(", ")}. Diese Stopps fehlen auf der Karte, Google Maps findet sie trotzdem über die Adresse.`:rough.length?"Fertig.":"Fertig, alle Adressen gefunden. Die Punkte können einige Meter neben dem Haus liegen.")+(rough.length?` ⚠ Bitte prüfen: Stopp ${rough.join(", ")} (Ort nicht genau gefunden). Falls falsch: Hauspunkt per langem Drücken setzen.`:"");
   }catch(x){ $("geoState").textContent=(x.message||"Adresssuche fehlgeschlagen")+". Bitte Internetverbindung prüfen und nochmal versuchen."; }
-  geoRunning=false; $("geoBtn").disabled=false; try{ saveTour(); }catch(e){} routeTour(); // v=172: gefundene Punkte gleich speichern $("geoBox").hidden=!tour.stops.some(s=>!s.ll);
+  geoRunning=false; $("geoBtn").disabled=false; try{ if(!depot&&!tour.depotDone&&!tour.stops.some(q=>q.done)){ pickDepot(tour); depotUi(); render(); } }catch(e){} try{ saveTour(); }catch(e){} routeTour(); // v=172: gefundene Punkte gleich speichern $("geoBox").hidden=!tour.stops.some(s=>!s.ll);
 }
 // Eigene Hauspunkte: pro Adresse nur auf diesem Handy gespeichert (localStorage navi-korrektur) und bei jeder Tour
 // mit derselben Adresse benutzt, für Karte, Google-Link, Haus links/rechts und Ansage.
@@ -4156,6 +4156,10 @@ function pickDepot(t){
   if(z){ keys.forEach(k=>zones[k]=z); try{ localStorage.setItem(ZONE_KEY,JSON.stringify(zones)); }catch(e){} } else z=keys.map(k=>zones[k]).find(Boolean)||"";
   let e=null;
   if(z){ const zn=zoneN(z); e=list.find(x=>zoneN(x.n)===zn)||list.find(x=>x.n&&(zn.includes(zoneN(x.n))||zoneN(x.n).includes(zn))); }
+  // v=198 (Draklin 18.12.): passt kein Name, die Stelle nehmen, die am nächsten am ersten Kunden liegt, aber höchstens 40 km entfernt
+  // (so wird niemand wieder 140 km weit geschickt). Der erste Kunde braucht dafür einen Punkt, daher nach der Adresssuche nochmal.
+  if(!e&&t&&t.stops){ const f=t.stops.find(q=>q.ll&&!q.approx)||t.stops.find(q=>q.ll);
+    if(f){ const near=list.map(x=>({x,d:dist(x.ll,f.ll)})).sort((a,b)=>a.d-b.d)[0]; if(near&&near.d<=40000) e=near.x; } }
   setActiveDepot(e); } // v=147: nur wenn die Kommissionierzone der Tour zu einer gespeicherten Stelle passt, sonst keine (Draklin; früher: einzige bzw. nächste Stelle)
 function depotUi(){ const box=$("komList"), list=komGet(); box.textContent="";
   list.forEach((e,i)=>{ const d=document.createElement("div"); d.className="kom-it"+(depot&&depot.ll&&e.ll&&dist(depot.ll,e.ll)<5?" on":"");
@@ -4571,7 +4575,7 @@ function saveTour(){ try{
 // Sonst bleibt die Karte leer, und der Knopf „Letzte Tour laden“ bietet die Tour an (höchstens 18 Stunden alt).
 function restoreTour(d){
   bcrTour=d.bcr; pdfTour=d.pdf; tourRev=!!d.rev; const t=mergeTours(); if(!t) return false;
-  t.stops.forEach((s,i)=>{ s.done=!!(d.done||[])[i]; s.said=!!(d.said||[])[i]; s.at=(d.at||[])[i]||0; s.dep=(d.dep||[])[i]||0; if(!s.ll&&d.ll&&d.ll[i]){ s.ll=d.ll[i]; if(d.ex) s.exact=!!d.ex[i]; } }); t.depotDone=!!d.depotDone; tour=t; cur=typeof d.cur==="number"?d.cur:0; curId=d.id;
+  t.stops.forEach((s,i)=>{ s.done=!!(d.done||[])[i]; s.said=!!(d.said||[])[i]; s.at=(d.at||[])[i]||0; s.dep=(d.dep||[])[i]||0; if(!s.ll&&d.ll&&d.ll[i]){ s.ll=d.ll[i]; if(d.ex) s.exact=!!d.ex[i]; } }); t.depotDone=!!d.depotDone; try{ if(!depot&&!t.depotDone&&!t.stops.some(q=>q.done)) pickDepot(t); }catch(e){} tour=t; // v=198: Ersatz-Stelle braucht die Punkte der Kunden cur=typeof d.cur==="number"?d.cur:0; curId=d.id;
   $("lastTour").hidden=true; loadedInfo(); render(); fit(); routeTour(); checkTour(); revUi();
   if(pdfTour&&LISTE_NUR&&t.stops.some(s=>!s.ll&&s.addr)) setTimeout(geocodeTour,300); // v=172: nach dem Neuladen fehlende Adressen weiter suchen
   return true; }
